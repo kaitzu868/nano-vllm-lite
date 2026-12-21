@@ -35,7 +35,7 @@ class Config:
     max_num_batched_tokens: int = 16384
     max_num_seqs: int = 512
     max_model_len: int = 4096
-    gpu_memory_utilization: float = 0.9
+    gpu_memory_utilization: float = float(os.environ.get("NANOVLLM_GPU_UTIL", "0.9"))
     tensor_parallel_size: int = 1
     enforce_eager: bool = False
 
@@ -47,6 +47,7 @@ class Config:
     chunk_size: int = 1024
     enable_chunked_prefill: bool = True
     enable_fp8_kvcache: bool = True
+    enable_int8_kvcache: bool = False
     enable_prefix_caching: bool = True
 
     # ======================== 内部状态（自动填充） ========================
@@ -57,6 +58,10 @@ class Config:
         """验证配置合法性并加载 HuggingFace 模型配置"""
         assert os.path.isdir(self.model), f"模型路径不存在: {self.model}"
         assert self.kvcache_block_size % 256 == 0, "block_size 必须是 256 的倍数"
+        # int8 路径不支持 prefix cache 回放（那条路要先把整块 KV 反量化回 bf16）
+        if self.enable_int8_kvcache:
+            assert not self.enable_fp8_kvcache, "int8 与 fp8 KV 不能同时开"
+            self.enable_prefix_caching = False
         assert 1 <= self.tensor_parallel_size <= 8, "TP size 必须在 [1, 8] 范围内"
         assert 0.0 < self.gpu_memory_utilization <= 1.0, "显存利用率必须在 (0, 1] 范围内"
 

@@ -278,11 +278,18 @@ class Attention(nn.Module):
         # KV cache 引用（由 ModelRunner.allocate_kv_cache 注入）
         self.k_cache = torch.empty(0)
         self.v_cache = torch.empty(0)
+        self.k_scale = torch.empty(0)
+        self.v_scale = torch.empty(0)
 
     @property
     def fp8_enabled(self) -> bool:
         """当前 KV cache 是否为 FP8 格式"""
         return self.k_cache.numel() > 0 and self.k_cache.dtype == torch.float8_e4m3fn
+
+    @property
+    def int8_enabled(self) -> bool:
+        """当前 KV cache 是否为 INT8 格式（对称 per-token per-head 量化）"""
+        return self.k_cache.numel() > 0 and self.k_cache.dtype == torch.int8
 
     def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         """Attention forward
@@ -301,7 +308,15 @@ class Attention(nn.Module):
 
         # 写入 KV Cache
         if self.k_cache.numel() > 0:
-            store_kvcache(k, v, self.k_cache, self.v_cache, ctx.slot_mapping, fp8_enabled=self.fp8_enabled)
+            if self.int8_enabled:
+                from nano_vllm.layers.int8_kv import store_kvcache_int8
+
+                store_kvcache_int8(
+                    k, v, self.k_cache, self.v_cache,
+                    self.k_scale, self.v_scale, ctx.slot_mapping,
+                )
+            else:
+                store_kvcache(k, v, self.k_cache, self.v_cache, ctx.slot_mapping, fp8_enabled=self.fp8_enabled)
 
         if ctx.is_prefill:
             return self._prefill_attention(q, k, v, ctx)
@@ -316,6 +331,8 @@ class Attention(nn.Module):
         """
         if ctx.block_tables is not None:
             # Prefix cache 命中：使用 paged KV cache
+            if self.int8_enabled:
+                raise RuntimeError("int8 KV 不支持 prefix cache 回放（会把整块 cache 反量化成 bf16）")
             if self.fp8_enabled:
                 # FP8 cache 需反量化为模型精度
                 k, v = self.k_cache.to(q.dtype), self.v_cache.to(q.dtype)
@@ -341,6 +358,20 @@ class Attention(nn.Module):
 
         FP8 模式使用自定义 Triton kernel，FP16 模式使用 FlashAttention。
         """
+        if self.int8_enabled:
+            from nano_vllm.layers.int8_kv import custom_int8_decode_attention
+
+            return custom_int8_decode_attention(
+                q,
+                self.k_cache,
+                self.v_cache,
+                self.k_scale,
+                self.v_scale,
+                ctx.block_tables,
+                ctx.context_lens,
+                self.scale,
+                block_size=self.k_cache.shape[1],
+            )
         if self.fp8_enabled:
             out = custom_fp8_decode_attention(
                 q,

@@ -52,6 +52,16 @@ class ScenarioResult:
     output_tps: float = 0
     qps: float = 0
     peak_mem_gb: float = 0
+    steps: int = 0
+    prefill_steps: int = 0
+    preempt_events: int = 0
+    preempted_tokens: int = 0
+    goodput_tps: float = 0
+    steps: int = 0
+    prefill_steps: int = 0
+    preempt_events: int = 0
+    preempted_tokens: int = 0
+    goodput_tps: float = 0
 
 
 def percentile(arr, p):
@@ -71,6 +81,7 @@ class ServiceBenchmark:
         max_model_len: int = 4096,
         enable_chunked_prefill: bool = True,
         enable_fp8_kvcache: bool = False,
+        enable_int8_kvcache: bool = False,
         enforce_eager: bool = False,
     ):
         self.config = Config(
@@ -78,6 +89,7 @@ class ServiceBenchmark:
             max_model_len=max_model_len,
             enable_chunked_prefill=enable_chunked_prefill,
             enable_fp8_kvcache=enable_fp8_kvcache,
+            enable_int8_kvcache=enable_int8_kvcache,
             enforce_eager=enforce_eager,
         )
         Sequence.block_size = self.config.kvcache_block_size
@@ -108,6 +120,9 @@ class ServiceBenchmark:
             f"prefix={prefix_ratio:.0%}"
         )
 
+        _seed = os.environ.get("NANOVLLM_BENCH_SEED")
+        if _seed:
+            random.seed(int(_seed))
         scheduler = Scheduler(self.config)
         shared_len = int(input_lens[0] * prefix_ratio) if prefix_ratio > 0 else 0
         shared_prefix = list(range(shared_len)) if shared_len else []
@@ -168,6 +183,17 @@ class ServiceBenchmark:
             total_out += m["n_tok"]
 
         span = max(m["end"] for m in metrics.values() if m["end"]) - t_origin
+        # P0: goodput —— 同时满足 TTFT<1s 与平均 TPOT<50ms 的请求所贡献的 token/s
+        _good_tokens = 0
+        for seq in seqs:
+            m = metrics[seq.seq_id]
+            if m["first"] is None or m["end"] is None or not m["tok_times"]:
+                continue
+            _ttft = (m["first"] - m["submit"]) * 1000
+            _tpot = sum(m["tok_times"]) / len(m["tok_times"]) * 1000
+            if _ttft <= 1000.0 and _tpot <= 50.0:
+                _good_tokens += m["n_tok"]
+        _goodput_tps = _good_tokens / span
         result = ScenarioResult(
             scenario=name,
             num_requests=num_requests,
@@ -182,6 +208,11 @@ class ServiceBenchmark:
             output_tps=total_out / span,
             qps=num_requests / span,
             peak_mem_gb=torch.cuda.max_memory_allocated() / 2**30,
+            steps=scheduler.step_count,
+            prefill_steps=scheduler.prefill_steps,
+            preempt_events=scheduler.preempt_count,
+            preempted_tokens=scheduler.preempted_tokens,
+            goodput_tps=_goodput_tps,
         )
         torch.cuda.reset_peak_memory_stats()
         return result
@@ -238,6 +269,8 @@ SCENARIOS = {
     "mixed": [
         # 教学点: 长短混合是唯一暴露 TPOT P99 的场景 (长 prefill 阻塞 decode)
         dict(name="混合-64短+4长", num_requests=68, input_lens=[128] * 64 + [2048] * 4, output_len=128),
+        dict(name="混合-512短+8长", num_requests=520,
+             input_lens=[128] * 512 + [2048] * 8, output_len=128),
     ],
 }
 
@@ -253,6 +286,7 @@ def main():
         choices=["all", "low_latency", "high_throughput", "prefix_cache", "long_context", "mixed"],
     )
     parser.add_argument("--enable-fp8-kvcache", action="store_true")
+    parser.add_argument("--enable-int8-kvcache", action="store_true")
     parser.add_argument("--disable-chunked-prefill", action="store_true")
     parser.add_argument("--enforce-eager", action="store_true")
     parser.add_argument("--output", type=str, default="l1_results.json")
@@ -263,6 +297,7 @@ def main():
         args.max_model_len,
         enable_chunked_prefill=not args.disable_chunked_prefill,
         enable_fp8_kvcache=args.enable_fp8_kvcache,
+        enable_int8_kvcache=args.enable_int8_kvcache,
         enforce_eager=args.enforce_eager,
     )
 

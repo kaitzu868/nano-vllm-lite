@@ -169,8 +169,9 @@ class ModelRunner:
         num_layers = hf_config.num_hidden_layers
         block_size = self.config.kvcache_block_size
 
-        # FP8: 1 byte/element; FP16: 2 bytes/element
-        bytes_per_element = 1 if self.config.enable_fp8_kvcache else 2
+        # FP8 / INT8: 1 byte/element; BF16: 2 bytes/element
+        quantized = self.config.enable_fp8_kvcache or self.config.enable_int8_kvcache
+        bytes_per_element = 1 if quantized else 2
         block_bytes = 2 * num_layers * block_size * num_kv_heads * head_dim * bytes_per_element
 
         # 计算可分配的 block 数量
@@ -180,7 +181,12 @@ class ModelRunner:
         self.config.num_kvcache_blocks = int(available) // block_bytes
 
         # 选择 KV cache 数据类型
-        cache_dtype = torch.float8_e4m3fn if self.config.enable_fp8_kvcache else hf_config.torch_dtype
+        if self.config.enable_int8_kvcache:
+            cache_dtype = torch.int8
+        elif self.config.enable_fp8_kvcache:
+            cache_dtype = torch.float8_e4m3fn
+        else:
+            cache_dtype = hf_config.torch_dtype
 
         # 分配全局 KV cache tensor: [2, layers, blocks, block_size, heads, head_dim]
         kv_cache = torch.zeros(
@@ -194,6 +200,20 @@ class ModelRunner:
             device="cuda",
         )
 
+        # INT8 的量化 scale：与 KV 同构地按 (block, slot, kv_head) 索引，存 fp16
+        if self.config.enable_int8_kvcache:
+            kv_scale = torch.ones(
+                2,
+                num_layers,
+                self.config.num_kvcache_blocks,
+                block_size,
+                num_kv_heads,
+                dtype=torch.float16,
+                device='cuda',
+            )
+        else:
+            kv_scale = None
+
         # 将 KV cache 切片分配给每个 Attention 模块
         from nano_vllm.layers.attention import Attention
 
@@ -202,6 +222,9 @@ class ModelRunner:
             if isinstance(module, Attention):
                 module.k_cache = kv_cache[0, layer_idx]
                 module.v_cache = kv_cache[1, layer_idx]
+                if kv_scale is not None:
+                    module.k_scale = kv_scale[0, layer_idx]
+                    module.v_scale = kv_scale[1, layer_idx]
                 layer_idx += 1
 
     # ======================== 输入准备 ========================

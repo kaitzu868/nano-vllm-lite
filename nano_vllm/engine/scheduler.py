@@ -11,6 +11,7 @@ engine/scheduler.py - 混合调度器（Chunked Prefill + Continuous Batching）
 - running: 已完成 prefill 正在 decode 的序列
 """
 
+import os
 from collections import deque
 
 from nano_vllm.config import Config
@@ -36,11 +37,22 @@ class Scheduler:
         self.block_size = config.kvcache_block_size
         self.chunk_size = config.chunk_size
         self.enable_chunked_prefill = config.enable_chunked_prefill
+        # 实验开关：每步全局 prefill token 预算（与单请求 chunk_size 解耦）
+        self.prefill_budget_global = int(
+            os.environ.get("NANOVLLM_PREFILL_BUDGET", str(self.chunk_size))
+        )
         self.block_manager = BlockManager(
             config.num_kvcache_blocks,
             config.kvcache_block_size,
             enable_prefix_caching=config.enable_prefix_caching,
         )
+        # --- P0 instrumentation ---
+        self.step_count = 0
+        self.prefill_steps = 0
+        self.preempt_count = 0
+        self.preempted_tokens = 0
+        self.prefill_tokens = 0
+        self.decode_tokens = 0
         self.waiting: deque[Sequence] = deque()
         self.running: deque[Sequence] = deque()
 
@@ -86,6 +98,7 @@ class Scheduler:
         Returns:
             (scheduled_seqs, has_prefill): 被调度的序列列表和是否包含 prefill
         """
+        self.step_count += 1
         if self.enable_chunked_prefill:
             return self._schedule_chunked()
         else:
@@ -123,7 +136,7 @@ class Scheduler:
                 self.running.append(seq)
 
         # Phase 2: Chunked Prefill（固定大小分块）
-        prefill_budget = self.chunk_size
+        prefill_budget = self.prefill_budget_global
 
         while self.waiting and len(scheduled_seqs) < self.max_num_seqs and prefill_budget > 0:
             seq = self.waiting[0]
@@ -209,6 +222,8 @@ class Scheduler:
         Args:
             seq: 被抢占的序列
         """
+        self.preempt_count += 1
+        self.preempted_tokens += seq.num_cached_tokens
         seq.status = SequenceStatus.WAITING
         seq.is_prefill = True
         self.block_manager.deallocate(seq)
@@ -221,6 +236,14 @@ class Scheduler:
             seqs: 本步处理的序列列表
             token_ids: 每个序列本步采样得到的 token ID
         """
+        for seq in seqs:
+            if seq.is_prefill:
+                self.prefill_tokens += seq.num_scheduled_tokens
+            else:
+                self.decode_tokens += seq.num_scheduled_tokens
+        if any(seq.is_prefill for seq in seqs):
+            self.prefill_steps += 1
+
         for seq, token_id in zip(seqs, token_ids):
             self.block_manager.hash_blocks(seq)
             seq.num_cached_tokens += seq.num_scheduled_tokens
