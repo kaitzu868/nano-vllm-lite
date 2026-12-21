@@ -1,0 +1,26 @@
+{
+  "variant": "fp8kv",
+  "note": "FP8 E4M3 KV cache + Triton paged decode（软件模拟 FP8：存储量化、计算前反量化）",
+  "engine": {
+    "base_url": "http://127.0.0.1:8000",
+    "model": "Qwen3-0.6B",
+    "api_key": "EMPTY",
+    "path": "/v1/completions"
+  },
+  "slo": { "ttft_ms": 1000, "itl_ms": 50 },
+  "warmup": 4,
+  "workload": {
+    "num_requests": 256,
+    "prompt_len_min": 256,
+    "prompt_len_max": 768,
+    "output_len_min": 128,
+    "output_len_max": 128,
+    "prompt_dist": "bimodal",
+    "output_dist": "uniform",
+    "arrival": "closed",
+    "concurrency": 128,
+    "qps": 4.0,
+    "shared_prefix_tokens": 0,
+    "seed": 0
+  }
+}

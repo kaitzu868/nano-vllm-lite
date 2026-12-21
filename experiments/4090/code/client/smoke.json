@@ -1,0 +1,26 @@
+{
+  "variant": "smoke",
+  "note": "冒烟测试：配合 mock_server 用，几十秒跑完，只验证链路通不通",
+  "engine": {
+    "base_url": "http://127.0.0.1:8000",
+    "model": "mock",
+    "api_key": "EMPTY",
+    "path": "/v1/completions"
+  },
+  "slo": { "ttft_ms": 500, "itl_ms": 20 },
+  "warmup": 2,
+  "workload": {
+    "num_requests": 24,
+    "prompt_len_min": 64,
+    "prompt_len_max": 128,
+    "output_len_min": 16,
+    "output_len_max": 16,
+    "prompt_dist": "bimodal",
+    "output_dist": "uniform",
+    "arrival": "closed",
+    "concurrency": 4,
+    "qps": 8.0,
+    "shared_prefix_tokens": 0,
+    "seed": 0
+  }
+}

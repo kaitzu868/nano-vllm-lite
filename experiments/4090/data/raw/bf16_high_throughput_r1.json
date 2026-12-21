@@ -1,0 +1,42 @@
+[
+  {
+    "scenario": "高吞吐-256并发",
+    "num_requests": 256,
+    "avg_input_len": 311.13671875,
+    "avg_output_len": 128.0,
+    "prefix_hit_ratio": 0.0,
+    "ttft_avg_ms": 805.0293082051212,
+    "ttft_p99_ms": 1341.088317334652,
+    "tpot_avg_ms": 23.765220952213895,
+    "tpot_p99_ms": 23.811524733901024,
+    "e2e_avg_ms": 4161.726467718836,
+    "output_tps": 7873.207552894,
+    "qps": 61.50943400698438,
+    "peak_mem_gb": 21.921162605285645,
+    "steps": 132,
+    "prefill_steps": 5,
+    "preempt_events": 0,
+    "preempted_tokens": 0,
+    "goodput_tps": 4797.735852544782
+  },
+  {
+    "scenario": "高吞吐-256并发长输出",
+    "num_requests": 256,
+    "avg_input_len": 579.09375,
+    "avg_output_len": 512.0,
+    "prefix_hit_ratio": 0.0,
+    "ttft_avg_ms": 1391.2736496713478,
+    "ttft_p99_ms": 2527.544727548957,
+    "tpot_avg_ms": 28.721539218551584,
+    "tpot_p99_ms": 33.03675702045439,
+    "e2e_avg_ms": 21690.937522733293,
+    "output_tps": 4854.193958439779,
+    "qps": 9.480847575077693,
+    "peak_mem_gb": 21.921305179595947,
+    "steps": 1018,
+    "prefill_steps": 16,
+    "preempt_events": 101,
+    "preempted_tokens": 81697,
+    "goodput_tps": 1630.705782913363
+  }
+]

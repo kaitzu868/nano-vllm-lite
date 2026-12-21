@@ -1,0 +1,32 @@
+{
+  "_comment": "扫描 并发 × 上下文长度 两个维度，画出收益边界。把 variant 改成你要测的变体名，base 里指向当前跑着的那个引擎。",
+  "variant": "baseline",
+  "base": {
+    "engine": {
+      "base_url": "http://127.0.0.1:8000",
+      "model": "Qwen3-0.6B",
+      "api_key": "EMPTY",
+      "path": "/v1/completions"
+    },
+    "slo": { "ttft_ms": 1000, "itl_ms": 50 },
+    "warmup": 4,
+    "workload": {
+      "num_requests": 128,
+      "prompt_len_min": 128,
+      "prompt_len_max": 512,
+      "output_len_min": 32,
+      "output_len_max": 32,
+      "prompt_dist": "uniform",
+      "output_dist": "uniform",
+      "arrival": "closed",
+      "concurrency": 32,
+      "qps": 4.0,
+      "shared_prefix_tokens": 0,
+      "seed": 0
+    }
+  },
+  "axis": {
+    "concurrency": [8, 16, 32, 64, 128, 256],
+    "prompt_len_max": [512, 1024, 2048]
+  }
+}

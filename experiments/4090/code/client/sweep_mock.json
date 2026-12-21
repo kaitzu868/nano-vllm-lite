@@ -1,0 +1,32 @@
+{
+  "_comment": "没有 GPU 时用 mock 引擎跑通整条链路：验证曲线形状与复现步骤。两个 mock 的 --max-concurrent 不同，用来模拟'KV 容量翻倍 -> 可并发翻倍'。",
+  "variant": "kv_small",
+  "base": {
+    "engine": {
+      "base_url": "http://127.0.0.1:18081",
+      "model": "mock",
+      "api_key": "EMPTY",
+      "path": "/v1/completions"
+    },
+    "slo": { "ttft_ms": 1000, "itl_ms": 50 },
+    "warmup": 2,
+    "workload": {
+      "num_requests": 64,
+      "prompt_len_min": 256,
+      "prompt_len_max": 256,
+      "output_len_min": 32,
+      "output_len_max": 32,
+      "prompt_dist": "uniform",
+      "output_dist": "uniform",
+      "arrival": "closed",
+      "concurrency": 8,
+      "qps": 4.0,
+      "shared_prefix_tokens": 0,
+      "seed": 0
+    }
+  },
+  "axis": {
+    "concurrency": [1, 2, 4, 8, 16, 32],
+    "prompt_len_max": [256, 1024]
+  }
+}

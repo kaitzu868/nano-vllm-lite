@@ -1,0 +1,62 @@
+[
+  {
+    "scenario": "低时延-短输入",
+    "num_requests": 8,
+    "avg_input_len": 128.0,
+    "avg_output_len": 32.0,
+    "prefix_hit_ratio": 0.0,
+    "ttft_avg_ms": 29.546034638769925,
+    "ttft_p99_ms": 29.55681551247835,
+    "tpot_avg_ms": 5.011299508623779,
+    "tpot_p99_ms": 5.011299508623779,
+    "e2e_avg_ms": 160.65996617544442,
+    "output_tps": 1593.288206926821,
+    "qps": 49.790256466463156,
+    "peak_mem_gb": 21.211459159851074
+  },
+  {
+    "scenario": "低时延-中输入",
+    "num_requests": 8,
+    "avg_input_len": 512.0,
+    "avg_output_len": 64.0,
+    "prefix_hit_ratio": 0.0,
+    "ttft_avg_ms": 48.63105260301381,
+    "ttft_p99_ms": 48.636941239237785,
+    "tpot_avg_ms": 5.089624857646413,
+    "tpot_p99_ms": 5.089624857646413,
+    "e2e_avg_ms": 326.2715694727376,
+    "output_tps": 1569.2089614022807,
+    "qps": 24.518890021910636,
+    "peak_mem_gb": 21.352856159210205
+  },
+  {
+    "scenario": "低时延-长输入",
+    "num_requests": 4,
+    "avg_input_len": 1024.0,
+    "avg_output_len": 32.0,
+    "prefix_hit_ratio": 0.0,
+    "ttft_avg_ms": 49.777618143707514,
+    "ttft_p99_ms": 49.78129826486111,
+    "tpot_avg_ms": 5.775593512225896,
+    "tpot_p99_ms": 5.775593512225896,
+    "e2e_avg_ms": 184.99076971784234,
+    "output_tps": 691.9063416483029,
+    "qps": 21.622073176509467,
+    "peak_mem_gb": 21.352856159210205
+  },
+  {
+    "scenario": "混合-64短+4长",
+    "num_requests": 68,
+    "avg_input_len": 240.94117647058823,
+    "avg_output_len": 128.0,
+    "prefix_hit_ratio": 0.0,
+    "ttft_avg_ms": 275.346136857372,
+    "ttft_p99_ms": 275.44120606034994,
+    "tpot_avg_ms": 10.96012510242872,
+    "tpot_p99_ms": 10.96012510242872,
+    "e2e_avg_ms": 1413.3278059033566,
+    "output_tps": 6158.074227381565,
+    "qps": 48.109954901418476,
+    "peak_mem_gb": 21.921444416046143
+  }
+]
