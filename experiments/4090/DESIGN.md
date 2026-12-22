@@ -164,4 +164,4 @@ D:\python.exe project/build_figs.py     # → figs/ + data/summary.csv
 | decode 慢 1.5× 未拆分 | 不知道是 kernel 慢还是 launch 多，P2 第一件事 |
 | P99 仍是小样本 | 68/256 请求的 P99 等于第 2/第 3 大值；用 520 请求与 3 次重复缓解，但不是根治 |
 | 单卡单模型 | 没有 TP/多卡、没有第二个模型、没有 vLLM 横比 |
-| 平台 | 所有 GPU 数据来自 RTX 4090（sm89），FP8 路径不可用，结论不能外推到 H100 |
+| 平台 | 所有 GPU 数据来自 RTX 4090（sm89）；4090 硬件支持 FP8，但上游 FP8 KV 的 Triton 转换路径要求 SM90，本实验因此改用 INT8；结论不能外推到 H100 |

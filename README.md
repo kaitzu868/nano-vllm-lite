@@ -41,7 +41,7 @@ API 兼容 vLLM 风格：`LLM(model).generate(prompts, SamplingParams(...))`
 | 改动 | 结果 | 说明 |
 |---|---|---|
 | Chunked Prefill 预算解耦 | 256 并发长输出 TTFT P99 20.8 s → **2.48 s**；混合负载吞吐 **+9.7%** | 每步 prefill 预算写死为 `chunk_size`，改为全局 token 预算并扫描出 4096 拐点 |
-| INT8 KV Cache + Triton 反量化 kernel | 容量 **1.89×**；256×512 过载下抢占 101 → **0**、吞吐 **+20.3%** | SM89 不支持 FP8 KV，改为 per-token 对称 INT8 |
+| INT8 KV Cache + Triton 反量化 kernel | 容量 **1.89×**；256×512 过载下抢占 101 → **0**、吞吐 **+20.3%** | 4090 硬件支持 FP8，但上游 FP8 KV 的 Triton 转换路径要求 SM90；改为通用 per-token 对称 INT8 |
 | 客户端 P99 校准 | 三层 ITL 失真，注入真值 P50 偏差 2.3% | 5 ms 假引擎逐 token 校准 |
 
 报告见 [README](experiments/4090/README.md) · [DESIGN](experiments/4090/DESIGN.md) · [NARRATIVE](experiments/4090/NARRATIVE.md) · [OUTLINE](experiments/4090/OUTLINE.md)；原始数据在 `experiments/4090/data/`，复现脚本在 `experiments/4090/code/scripts/`。
