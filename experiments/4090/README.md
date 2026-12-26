@@ -16,7 +16,9 @@
 | [8,192](data/raw/budget_8192.json) | 2.51 s | 5,034 | 36.45 ms |
 | [传统调度](data/raw/budget_traditional.json) | 2.43 s | 4,943 | 32.89 ms |
 
-混合调度下，4,096 的首 token 尾延迟最低，2,048 的输出吞吐最高。默认预算仍取 `chunk_size`（1,024）。[查看其他负载](figs/fig1_budget_sweep.png)
+混合调度下，4,096 的首 token 尾延迟最低，2,048 的输出吞吐最高。默认预算仍取 `chunk_size`（1,024）。
+
+![各档 Prefill 预算下的延迟、吞吐与抢占次数](figs/fig1_budget_sweep.png)
 
 ## E2 · 等待缩短后还有抢占吗
 
@@ -36,7 +38,9 @@
 | BF16 [第一轮](data/raw/bf16_high_throughput_r1.json) / [第二轮](data/raw/bf16_high_throughput_r2.json) | 7,926 tok/s | 5,003 tok/s | 101 / 97 | 2.44 s |
 | INT8 [第一轮](data/raw/int8_high_throughput_r1.json) / [第二轮](data/raw/int8_high_throughput_r2.json) | 5,687 tok/s | 6,020 tok/s | 0 / 0 | 2.78 s |
 
-吞吐和延迟均取两轮中位数，变化率用未舍入数据计算。过载时 INT8 吞吐提高 20.3%，首 token 尾延迟上升。短输出时吞吐下降 28.2%。显存比例和前缀缓存设置也有差异，这组结果反映两套配置在各自负载下的表现。[查看对比图](figs/fig2_int8_kv.png)
+吞吐和延迟均取两轮中位数，变化率用未舍入数据计算。过载时 INT8 吞吐提高 20.3%，首 token 尾延迟上升。短输出时吞吐下降 28.2%。显存比例和前缀缓存设置也有差异，这组结果反映两套配置在各自负载下的表现。
+
+![BF16 与 INT8 的容量、吞吐、步耗时与抢占次数](figs/fig2_int8_kv.png)
 
 ## 如何读这些指标
 
