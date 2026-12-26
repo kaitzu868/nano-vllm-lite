@@ -2,25 +2,70 @@
   <img src="docs/assets/logo.svg" width="180" alt="nano-vllm-lite">
 </p>
 
-<h1 align="center">nano-vllm-lite</h1>
+# nano-vllm-lite · Single-GPU inference with Qwen3
 
-<p align="center">
-  <b>A lightweight LLM inference engine in ~3900 lines — every optimization measured and covered by parity tests</b>
-</p>
+[简体中文](README.md) · [Experiment guide](experiments/4090/README.md) · [Raw measurements](experiments/4090/data/raw/) · [Engine docs](docs/README.md)
 
-<p align="center">
-  <a href="README.md">中文</a> · <a href="docs/README.md">Documentation</a> · <a href="#benchmarks">Benchmarks</a>
-</p>
+This fork of [pzsacc/nano-vllm-lite](https://github.com/pzsacc/nano-vllm-lite) investigates two bottlenecks on a **24 GB RTX 4090 running Qwen3-0.6B**. It adds a configurable prefill budget, preemption and goodput counters, a Triton INT8 KV cache, and an SSE timing calibration experiment.
 
-## Overview
+## RTX 4090 results
 
-A lightweight LLM inference engine rewritten from [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm): ~3900 lines of Python / CUDA / Triton covering PagedAttention, Prefix Caching, Chunked Prefill, FP8 KV Cache, CUDA Graph, tensor parallelism, hand-written CUDA kernels, and an async streaming engine.
+| Workload | Change | Result | Evidence |
+|---|---|---|---|
+| 256 requests × 512 output tokens | Prefill budget 1,024 → 4,096 | P99 time to first token (TTFT) **20.81 → 2.48 s** (−88.1%) | Single sweep [1024](experiments/4090/data/raw/budget_1024.json) / [4096](experiments/4090/data/raw/budget_4096.json) |
+| Same workload, repeated runs | Prefill budget 1,024 → 4,096 | Goodput **1,297 → 2,401 tok/s**, preemptions persisted | [E2, two-run medians](experiments/4090/data/summary.csv) |
+| 256 requests × 512 output tokens | BF16 → INT8 KV | Median preemptions **99 → 0**, throughput **5,003 → 6,020 tok/s** (+20.3%) | [E3, two-run medians](experiments/4090/data/summary.csv) |
+| 256 requests × 128 output tokens | BF16 → INT8 KV | Zero preemptions in both arms, throughput **7,926 → 5,687 tok/s** (−28.2%) | [E3, two-run medians](experiments/4090/data/summary.csv) |
 
-What sets this project apart: every optimization ships with **real measurement data** (RTX 5090 / 4080 Super), **root-cause analysis**, and **correctness tests** — all reproducible on your own machine.
+[Goodput](benchmarks/level1_service.py) counts output tokens from requests with TTFT ≤ 1 s and mean measured step time ≤ 50 ms, divided by total elapsed time. These measurements come from the engine loop. The [SSE calibration](experiments/4090/figs/fig3_p99_calibration.png) separately measures client timing error.
 
-vLLM-style API: `LLM(model).generate(prompts, SamplingParams(...))`
+### Queueing and prefill
 
-## Benchmarks
+The [scheduler](nano_vllm/engine/scheduler.py) prioritizes decode, then shares a prefill budget across waiting requests. Raising the budget reduced steps containing prefill from 203 and 200 to 54 and 52 in two long-output runs. In the single sweep, P99 TTFT rose slightly to 2.51 s at 8,192 tokens.
+
+![Prefill sweep and preemptions on RTX 4090](experiments/4090/figs/fig1_budget_sweep.png)
+
+### KV capacity and decode cost
+
+The [Triton kernel](nano_vllm/layers/int8_kv.py) stores separate per-token, per-head scales and dequantizes inside paged attention. The KV pool grew from 732 to 1,383 blocks (**1.89×**). Long-output throughput improved while P99 TTFT rose from 2.44 to 2.78 s. When BF16 already fit, INT8 reduced throughput.
+
+Both KV runs disabled chunked prefill. GPU memory utilization was 0.90 for BF16 and 0.82 for INT8. The budget sweep used chunked prefill, so the gains come from separate configurations. Input lengths also varied across runs.
+
+![KV capacity, throughput, request-level step time and preemptions](experiments/4090/figs/fig2_int8_kv.png)
+
+Rebuild both charts and the 67-row CSV with `python experiments/4090/build_figs.py` after installing Matplotlib and a supported Chinese font. See the [experiment guide](experiments/4090/README.md) for GPU commands and measurement limits.
+
+## Quick Start
+
+Use Linux with a compatible NVIDIA GPU, CUDA toolkit and PyTorch. This example disables FP8 KV because the Triton version used in the 4090 experiments required SM90 for the relevant conversion.
+
+```bash
+python -m pip install -e ".[gpu]"
+```
+
+```python
+from nano_vllm import LLM, SamplingParams
+
+llm = LLM(model="/path/to/Qwen3-0.6B", enable_fp8_kvcache=False)
+out = llm.generate(["Explain CUDA Graph"], SamplingParams(temperature=0.6, max_tokens=128))
+print(out[0]["text"])
+```
+
+The [SSE example](examples/streaming_server.py) also needs the `.[server]` extras. Its engine uses the default FP8 KV setting. For the 4090 setup above, pass `enable_fp8_kvcache=False` to `AsyncLLMEngine` there too.
+
+```bash
+python -m pip install -e ".[server]"
+python examples/streaming_server.py --model /path/to/Qwen3-0.6B --host 127.0.0.1 --port 8000
+curl http://localhost:8000/v1/completions -H "Content-Type: application/json" \
+    -d '{"prompt": "Hello", "max_tokens": 64, "stream": true}'
+```
+
+## Upstream documentation
+
+The upstream RTX 5090 and 4080 Super results use different hardware and workloads. See the linked chapters for their original conditions.
+
+<details>
+<summary>View upstream 5090 and 4080 Super results</summary>
 
 | Optimization | Metric | Value | Details |
 |---|---|---|---|
@@ -31,53 +76,7 @@ vLLM-style API: `LLM(model).generate(prompts, SamplingParams(...))`
 | Fused Add+RMSNorm | Op bandwidth | **3-4×** vs eager | [docs/05](docs/05-cuda-kernels.md) |
 | End-to-end | Output throughput (256 conc., 4080S) | **2626 tok/s** | [docs/07](docs/07-benchmarks-5090.md) |
 
-Environment: RTX 5090 32GB (torch 2.13+cu130) / RTX 4080 Super 32GB, Qwen3-0.6B (BF16).
-Reproduction commands in [docs/07](docs/07-benchmarks-5090.md).
-
-## Quick Start
-
-```bash
-pip install -e .
-# Skips CUDA kernel compilation without a toolkit; falls back to torch.compile at runtime
-```
-
-```python
-from nano_vllm import LLM, SamplingParams
-
-llm = LLM(model="/path/to/Qwen3-0.6B")
-out = llm.generate(["Explain CUDA Graph"], SamplingParams(temperature=0.6, max_tokens=128))
-print(out[0]["text"])
-```
-
-Streaming API server (OpenAI-compatible SSE):
-
-```bash
-python examples/streaming_server.py --model /path/to/Qwen3-0.6B --port 8000
-curl http://localhost:8000/v1/completions -H "Content-Type: application/json" \
-    -d '{"prompt": "Hello", "max_tokens": 64, "stream": true}'
-```
-
-## Architecture & Reading Path
-
-```
-entry   engine/llm_engine.py ──────────────────────── ~160 lines
-          │
-sched ★ engine/scheduler.py ──────────────────────── 260 lines   decode-first + chunked budget
-          │
-exec  ★ engine/model_runner.py ───────────────────── 450 lines   CUDA Graph / inputs / sampling
-          │
-ops   ★ layers/attention.py ──────────────────────── 310 lines   PagedAttention / FP8 / Triton
-          │        layers/linear.py · layernorm.py · rotary_embedding.py · sampler.py
-          │
-kernels nano_vllm/kernels/*.cu ───────────────────── ~200 lines   fused rmsnorm / inplace rope
-          │
-core    engine/block_manager.py ──────────────────── 270 lines ★ prefix caching
-        engine/sequence.py · utils/context.py · engine/async_llm_engine.py
-```
-
-The 3-day reading plan and global design patterns: [docs/00-architecture.md](docs/00-architecture.md).
-
-## Documentation
+</details>
 
 | Ch | Document | Content |
 |---|------|------|
@@ -111,13 +110,14 @@ Methodology and result interpretation: [docs/07](docs/07-benchmarks-5090.md).
 ## Tests
 
 ```bash
+python -m pip install -e ".[dev]"
 pytest tests/ -m "not gpu"   # CPU-only: scheduling / caching / decoding logic
 pytest tests/                # full: CUDA Graph parity / kernel parity
 ```
 
 Each test file header documents the regression it guards against.
 
-## Roadmap
+## Upstream roadmap
 
 - FlashInfer-backed FP8 decode (verified locally: runs and outperforms FP16)
 - ZMQ-based multi-process engine (mirroring vLLM V1 EngineCore)
@@ -126,6 +126,7 @@ Each test file header documents the regression it guards against.
 
 ## Acknowledgements
 
+- [pzsacc/nano-vllm-lite](https://github.com/pzsacc/nano-vllm-lite) — direct upstream
 - [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm) — the starting point and baseline of this project
 - [vLLM](https://github.com/vllm-project/vllm) — architecture reference
 

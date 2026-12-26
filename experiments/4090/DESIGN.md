@@ -1,27 +1,14 @@
 # 方案总览 — 在单卡 4090 上给 nano-vLLM 做一次「可复现」的推理优化
 
-> 这份文档回答三个问题：**做了什么、为什么这么做、每一行数据的出处**。
-> 图在 `figs/`，原始数据在 `data/`，代码在 `code/`，面试口径在 `../resume/interview/`。
+> [当前分支的复现命令与指标定义](README.md) · [数据汇总](data/summary.csv)
 
----
-
-## 1. 起点：上游给了三个优化，但只给了「最好看的点」
+## 1. 上游实现与实验目标
 
 被测对象是 `pzsacc/nano-vllm-lite`（基于 `GeeeekExplorer/nano-vllm` 的 ~1.2k 行教学实现），
 它自带三个优化：融合算子（Add+RMSNorm、SiluAndMul）、Chunked Prefill 混合调度、
 FP8 KV Cache 的 Triton 反量化 Decode。
 
-它的 README / docs 给的是单点最优值（"3.3–4.4×"、"容量 2.0×"）。
-**本项目不写新算子，只做四件事**：
-
-1. 在单卡 4090 上重建**能自证的测量链路**（客户端 + 假引擎 + 三层压测）；
-2. 把上游的每个优化**逐项复现并归因**，找出配置与预期不符的地方；
-3. 用一个真实的自研优化（INT8 KV）验证「容量类优化在什么条件下赚钱」；
-4. 把结论写成**收益边界**而不是单点最优值。
-
-三件不做的事：不追榜单数字、不换模型（固定 Qwen3-0.6B）、不做软件模拟量化的"能跑就算赢"。
-
----
+本分支将调度预算和 KV 池容量分开测试，记录每个场景的延迟、吞吐和抢占次数，并用模拟服务校准客户端计时。
 
 ## 2. 实验分层
 
@@ -32,11 +19,7 @@ FP8 KV Cache 的 Triton 反量化 Decode。
 | **L2 显存层** | KV 池块数、每 token 开销、最大并发 | `benchmarks/level2_memory.py` | 20.02 GiB / 732 blocks / 112 KiB·token⁻¹ |
 | **L3 算子层** | 融合 kernel 相对 roofline 的带宽利用率 | `code/scripts/bench_kernels.py` | 3.55/1.29/2.35/3.09×（1024/4096/16384/65536 token） |
 
-L0 是这套东西里唯一"别人简历上通常没有"的部分：**先证明尺子是准的，再量东西**。
-假引擎以已知步长 5 ms 吐 token，客户端测出来 P50 = 5.12 ms（+2.3%）、P99 = 6.10 ms（+22%），
-于是后面所有 P99 数字都带了一句"含 ~2 ms 的客户端加性偏差"（§4 E0）。
-
----
+模拟服务以 5 ms 间隔发出 token，客户端测得 P50 为 5.12 ms，P99 为 6.10 ms。该偏差只涉及客户端 ITL，L1 直接测量引擎内部耗时。
 
 ## 3. 三个实验
 
@@ -49,18 +32,18 @@ L0 是这套东西里唯一"别人简历上通常没有"的部分：**先证明�
 | 样本量 | 32/64/128/256/512 token | 尖峰 1% 场景下 P99 估计最大/最小差 3–6×；要稳分辨比例 p，需 N ≥ 100/p |
 | 平台抖动 | Windows 定时器 | 默认调度粒度 15.6 ms，`sleep(0.005)` 实际睡 15 ms → `timeBeginPeriod(1)` + 尾部忙等，忙等窗口须 ≤ 0.5 ms，否则 mock 自己被 CPU 打满 |
 
-数据：`data/raw/`（假引擎部分在 `../inference-infra-lab/results/calib/`），图：`figs/fig3_p99_calibration.png`。
+[查看校准图](figs/fig3_p99_calibration.png)。客户端原始计时数据未随本仓库发布。
 
 ### E1 — 调度预算扫描（谁在决定 TTFT）
 
-**假设**：`_schedule_chunked()` 的 Phase 2 用 `prefill_budget = self.chunk_size`（默认 1024）作为
+上游版本的 `_schedule_chunked()` 的 Phase 2 用 `prefill_budget = self.chunk_size`（默认 1024）作为
 **整步**预算，而传统分支用 `max_num_batched_tokens`（16384）——两者差 16×，且这个预算不随 decode 数量变化。
 
 | 变量 | 取值 |
 |---|---|
 | 每步 Prefill Token 预算 | 1024 / 2048 / 4096 / 8192 / 传统调度（16384） |
 | 场景 | 混合（64 短 + 4 长）、256 并发、256 并发×长输出 |
-| 固定 | Qwen3-0.6B、BF16、seed=42、max_model_len=4096 |
+| 固定 | Qwen3-0.6B、BF16、max_model_len=4096，seed=42 仅控制请求内容，输入长度另行随机生成 |
 
 结果（`figs/fig1_budget_sweep.png`，`data/raw/budget_*.json`）：
 
@@ -75,10 +58,9 @@ E1 是单次运行，且 P99 样本量只有 68/256。E2 加了三件事：
 
 1. `scheduler.py` 里加 `step_count / prefill_steps / preempt_count / preempted_tokens`（`:52`、`:225`）；
 2. 场景扩到 520 请求，并加 goodput（TTFT ≤ 1 s 且平均 TPOT ≤ 50 ms 的请求所产 token / 跨度）；
-3. 关键场景 3 次重复取中位数（变异系数 2.71%）。
+3. 混合场景独立启动 3 次，每次连续运行两遍。256 并发场景独立运行 2 次。
 
-结论：**抢占是容量约束，延迟是预算约束**——256 并发×长输出场景的抢占次数
-86（预算 1024）→ 94（预算 4096），几乎不随预算变化（`fig1(d)`），
+256 并发长输出场景的抢占次数中位数为 86（预算 1024）和 93.5（预算 4096），两组仍有抢占（`fig1(d)`），
 而 goodput 从 1297 → 2401（+85%）。容量账：29.4 GiB 需求 vs 20.0 GiB 池 = 1.47× 超额。
 
 ### E3 — INT8 KV：容量类优化的收益边界
@@ -92,7 +74,7 @@ scale 存 fp16 按 slot 索引；decode 在 Triton kernel 内**就地反量化**
 | KV 池 | 732 blocks / 20.0 GiB | 1383 blocks / 18.9 GiB |
 | 可容纳 token | 187 k | **354 k（1.89×）** |
 | 过载场景（256×512） | 抢占 101/97，5003 tok/s | **抢占 0/0，6020 tok/s（+20.3%）** |
-| 非过载（256×128） | 7926 tok/s | 5687 tok/s（**−28.3%**） |
+| 非过载（256×128） | 7926 tok/s | 5687 tok/s（**−28.2%**） |
 | 低时延 8 并发 | 1627/1566/674 tok/s | 1113/896/491（−32/−43/−27%） |
 
 结论：**KV 量化不是通用加速手段**，它买的是"把容量边界往外推"；
@@ -118,50 +100,26 @@ code/client/            零依赖压测客户端 + 假引擎（metrics/workload/
 
 ---
 
-## 5. 数据 → 结论 → 简历 bullet
+## 5. 如何根据指标选择配置
 
-| 结论 | 数据 | 简历里的说法 |
+| 观察 | 先查什么 | 复测时同时记录 |
 |---|---|---|
-| 测量链路可自证 | P50 +2.3% / P99 +22%，2 ms 加性偏差 | "假引擎反校准，ITL P50 误差 <3%" |
-| 预算是 16× 偏小 | 425→247 / 2556→1235 / 20815→2482 ms | "TTFT P99 降低约 88%" |
-| 收益不是"算得快" | 端到端 21.5 s → 20.9 s（−3%） | 面试口径："把等待挪走，不是算得更快" |
-| 抢占=容量、延迟=预算 | 抢占 86→94 不随预算变 | "抢占是容量约束" |
-| 量化有边界 | 过载 +20% / 非过载 −28% | "容量 1.89×，过载抢占清零" |
+| 首 token 慢 | 每步共享的 Prefill 预算 | TTFT P99、含 Prefill 的步数、有效吞吐 |
+| 长输出反复抢占 | KV 池的块数和每块容量 | 抢占次数、输出吞吐、首 token 延迟 |
+| 短输出没有抢占 | 保留 BF16 对照组 | 平均步耗时与吞吐，单独剖析量化开销 |
+| 客户端 token 到达间隔波动 | 用固定间隔模拟服务校准 | 服务端间隔与客户端 ITL 的分位数 |
 
----
+## 6. 复现
 
-## 6. 复现（命令级）
+参阅[仓库根目录运行命令](README.md)。归档环境为 RTX 4090、CUDA 12.1、PyTorch 2.3.0、Python 3.12、Transformers 4.51.3 和 FlashAttention 2.6.3。历史脚本依赖实验机的绝对路径，当前分支已经并入调度和 INT8 改动。
 
-```bash
-# 0) 环境：RTX 4090 / CUDA 12.1 / torch 2.3.0 / py3.12 / transformers 4.51.3
-#    flash-attn 2.6.3 需源码编译（预编译 wheel 的 cu123 不从 cu121 装），见 scripts/build_fa4.sh
-export PATH=/root/miniconda3/bin:/usr/local/cuda-12.1/bin:$PATH
-export NANOVLLM_FLAT_COMPILE=1          # py3.12 下 torch.compile 不可用，退化为 eager
-
-# 1) 打补丁（幂等，自动备份 *.bak）
-python code/tools/patch_knobs.py        # 预算环境变量 + bench seed
-python code/tools/patch_p0.py           # 抢占/步数计数 + goodput + 520 请求场景
-python code/tools/patch_util.py         # NANOVLLM_GPU_UTIL
-python code/tools/patch_int8.py         # int8 KV 接线
-
-# 2) 三组实验
-bash code/scripts/sweep_budget.sh       # E1：五档预算 × 三场景
-bash code/scripts/p0_suite.sh           # E2：预算 × 重复 + 抢占计数
-bash code/scripts/run_cap.sh            # E3：bf16 vs int8 A/B
-
-# 3) 出图与汇总
-D:\python.exe project/build_figs.py     # → figs/ + data/summary.csv
-```
-
----
-
-## 7. 已知边界（面试时必须自己先说）
+## 7. 已知边界
 
 | 边界 | 说明 |
 |---|---|
 | int8 与 chunked prefill 互斥 | prefill 命中前缀要整块反量化（20 GiB→40 GiB OOM），本版直接 `raise`；两条 arm 都关 chunked prefill |
 | int8 用 util=0.82 | scale 张量与 prefill 激活要余量，0.9 会 OOM；对 int8 是保守设置 |
-| decode 慢 1.5× 未拆分 | 不知道是 kernel 慢还是 launch 多，P2 第一件事 |
-| P99 仍是小样本 | 68/256 请求的 P99 等于第 2/第 3 大值；用 520 请求与 3 次重复缓解，但不是根治 |
+| decode 慢 1.5× 未拆分 | 尚未分别测量反量化内核耗时和额外的启动开销 |
+| P99 仍是小样本 | 68/256 请求的 P99 等于第 1/第 3 大值；用 520 请求与 3 次重复缓解，但不是根治 |
 | 单卡单模型 | 没有 TP/多卡、没有第二个模型、没有 vLLM 横比 |
 | 平台 | 所有 GPU 数据来自 RTX 4090（sm89）；4090 硬件支持 FP8，但上游 FP8 KV 的 Triton 转换路径要求 SM90，本实验因此改用 INT8；结论不能外推到 H100 |

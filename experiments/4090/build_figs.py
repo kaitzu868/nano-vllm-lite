@@ -1,12 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Regenerate every figure + the tidy CSV from the raw measurement JSONs.
+"""Run python experiments/4090/build_figs.py from the repo root.
 
-    D:\\python.exe project/build_figs.py
-
-Inputs  : resume/measurements/**/*.json
-Outputs : project/figs/fig1_budget_sweep.png
-          project/figs/fig2_int8_kv.png
-          project/data/summary.csv
+Read archived JSON records, plot the budget and KV comparisons and write
+data/summary.csv. Block counts come from DESIGN.md (E3). The optional
+client calibration figure comes from a separate experiment.
 """
 from __future__ import annotations
 
@@ -46,7 +43,17 @@ plt.rcParams.update(
         "axes.spines.top": False,
         "axes.spines.right": False,
         "axes.grid": True,
-        "grid.alpha": 0.25,
+        "grid.alpha": 0.16,
+        "axes.axisbelow": True,
+        "axes.spines.left": False,
+        "axes.spines.bottom": False,
+        "axes.grid.axis": "y",
+        "xtick.major.size": 0,
+        "ytick.major.size": 0,
+        "text.color": "#18334B",
+        "axes.labelcolor": "#415970",
+        "xtick.color": "#415970",
+        "ytick.color": "#415970",
         "grid.linewidth": 0.6,
         "font.size": 9,
         "axes.titlesize": 10,
@@ -54,10 +61,10 @@ plt.rcParams.update(
     }
 )
 
-C_MAIN = "#2F5597"
-C_WARN = "#C0504D"
-C_OK = "#4F8A5B"
-C_GRAY = "#7F7F7F"
+C_MAIN = "#1564AB"
+C_WARN = "#B44D23"
+C_OK = "#008477"
+C_GRAY = "#617489"
 BUDGETS = ["1024", "2048", "4096", "8192", "传统调度"]
 SCEN_SHORT = {"混合-64短+4长": "混合负载", "高吞吐-256并发": "256 并发", "高吞吐-256并发长输出": "256 并发·长输出"}
 
@@ -102,7 +109,7 @@ def fig1() -> None:
     panels = [
         ("ttft_p99_ms", "TTFT P99 (ms)", "(a) 首 token 尾延迟 vs Prefill 预算", True),
         ("output_tps", "吞吐 (tok/s)", "(b) 吞吐 vs Prefill 预算", False),
-        ("tpot_p99_ms", "TPOT P99 (ms)", "(c) 逐 token 尾延迟 vs Prefill 预算", False),
+        ("tpot_p99_ms", "TPOT P99 (ms)", "(c) 请求平均步耗时的 P99", False),
     ]
     for ax, (key, ylab, title, logy) in zip(axes.ravel()[:3], panels):
         for scen, style in zip(SCEN_SHORT, [("-", "o", C_MAIN), ("--", "s", C_WARN), ("-.", "^", C_OK)]):
@@ -131,9 +138,9 @@ def fig1() -> None:
     ax.bar([i - 0.18 for i in xs], ht_long, width=0.34, color=C_WARN, label="256 并发·长输出（过载）")
     ax.bar([i + 0.18 for i in xs], ht_short, width=0.34, color=C_OK, label="256 并发（KV 够用）")
     for i, v in zip(xs, ht_long):
-        ax.text(i - 0.18, v + 1.5, f"{v:.0f}", ha="center", fontsize=8)
+        ax.text(i - 0.18, v + 1.5, f"{v:g}", ha="center", fontsize=8)
     for i, v in zip(xs, ht_short):
-        ax.text(i + 0.18, v + 1.5, f"{v:.0f}", ha="center", fontsize=8)
+        ax.text(i + 0.18, v + 1.5, f"{v:g}", ha="center", fontsize=8)
     ax.set_ylim(0, max(ht_long) * 1.35)
     ax.text(0.42, max(ht_long) * 0.10,
         "混合负载：0 次",
@@ -144,11 +151,11 @@ def fig1() -> None:
     ax.set_xticks(xs)
     ax.set_xticklabels(["预算 1024", "预算 4096"], fontsize=8)
     ax.set_ylabel("抢占次数", fontsize=8)
-    ax.set_title("(d) 抢占次数：只由容量决定，不随预算变化", fontsize=9.5, loc="left")
+    ax.set_title("(d) 增加预算后，长输出仍有抢占", fontsize=9.5, loc="left")
     ax.legend(fontsize=7, frameon=False, loc="upper left")
 
     fig.suptitle(
-        "Prefill 预算扫描：Qwen3-0.6B / RTX 4090 24GB / BF16 / seed=42（每点 1 次，混合场景另有 3 次重复）",
+        "Qwen3-0.6B  /  RTX 4090  ·  BF16     |     (a)–(c) 单次预算扫描     (d) 两轮重复的中位数",
         fontsize=9.5,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.94))
@@ -186,8 +193,9 @@ def fig2() -> None:
     )
     ax.set_xticks([0, 1])
     ax.set_xticklabels(["BF16\n732 blocks", "INT8\n1383 blocks"], fontsize=8)
+    ax.set_ylim(0, max(toks) * 1.16)
     ax.set_ylabel("KV 池可容纳 token 数", fontsize=8)
-    ax.set_title("(a) 容量：同一张卡，能装下的上下文翻倍", fontsize=9.5, loc="left")
+    ax.set_title("(a) 每块 256 token，KV 池容量增至 1.89 倍", fontsize=9.5, loc="left")
 
     # (b) throughput, overload vs normal
     ax = axes[0][1]
@@ -198,12 +206,14 @@ def fig2() -> None:
         ax.bar([i - 0.17, i + 0.17], vals, color=[C_GRAY, C_MAIN], **bar_kw)
         for j, v in enumerate(vals):
             ax.text(i - 0.17 + j * 0.34, v + 120, f"{v:,.0f}", ha="center", fontsize=7.5)
-    ax.text(0.16, 7600, "−28.3%", ha="center", fontsize=9, color=C_WARN)
-    ax.text(1.16, 6900, "+20.3%", ha="center", fontsize=9, color=C_OK)
+        change = vals[1] / vals[0] - 1
+        ax.text(i, max(vals) + 670, f"{change:+.1%}", ha="center", fontsize=9,
+                color=C_OK if change > 0 else C_WARN)
+    ax.set_ylim(0, ax.get_ylim()[1] * 1.16)
     ax.set_xticks([0, 1])
     ax.set_xticklabels(labels, fontsize=8)
     ax.set_ylabel("吞吐 (tok/s)", fontsize=8)
-    ax.set_title("(b) 吞吐：只有 KV 打满时 int8 才赢", fontsize=9.5, loc="left")
+    ax.set_title("(b) 输出吞吐随负载变化", fontsize=9.5, loc="left")
 
     # (c) TPOT p99
     ax = axes[1][0]
@@ -214,8 +224,9 @@ def fig2() -> None:
             ax.text(i - 0.17 + j * 0.34, v + 0.8, f"{v:.1f}", ha="center", fontsize=7.5)
     ax.set_xticks([0, 1])
     ax.set_xticklabels(labels, fontsize=8)
+    ax.set_ylim(0, ax.get_ylim()[1] * 1.11)
     ax.set_ylabel("TPOT P99 (ms)", fontsize=8)
-    ax.set_title("(c) Decode 单步代价：kernel 慢 1.5×（未做 nsys 拆分）", fontsize=9.5, loc="left")
+    ax.set_title("(c) 两种负载下，INT8 的请求平均步耗时 P99 均上升", fontsize=9.5, loc="left")
 
     # (d) preemption
     ax = axes[1][1]
@@ -225,10 +236,11 @@ def fig2() -> None:
     ax.text(1, 2, "0 次", ha="center", fontsize=9)
     ax.set_xticks([0, 1])
     ax.set_xticklabels(["BF16", "INT8"], fontsize=8)
+    ax.set_ylim(0, max(v) * 1.16)
     ax.set_ylabel("过载场景抢占次数", fontsize=8)
-    ax.set_title("(d) 抢占被清零：容量缺口的直接证据", fontsize=9.5, loc="left")
+    ax.set_title("(d) 长输出负载下的抢占次数", fontsize=9.5, loc="left")
 
-    fig.suptitle("INT8 KV Cache A/B：两条 arm 都关 chunked prefill，只差 KV 精度（每格 2 次取中位数）", fontsize=9.5)
+    fig.suptitle("RTX 4090  ·  传统调度     |     BF16 显存比例 0.90     INT8 显存比例 0.82     |     (b)–(d) 两轮中位数", fontsize=9.5)
     fig.tight_layout(rect=(0, 0, 1, 0.94))
     out = FIGS / "fig2_int8_kv.png"
     fig.savefig(out, bbox_inches="tight")
@@ -287,7 +299,7 @@ def summary_csv() -> None:
 
     out = DATA / "summary.csv"
     with open(out, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {out} ({len(rows)} rows)")
@@ -299,7 +311,7 @@ def fig3() -> None:
 
     src = ROOT / "inference-infra-lab" / "results" / "calib" / "p99_calibration.png"
     if not src.exists():
-        print("skip fig3 (run inference-infra-lab/bench/calibrate_p99.py first)")
+        print("keep archived fig3 (external calibration image unavailable)")
         return
     out = FIGS / "fig3_p99_calibration.png"
     shutil.copyfile(src, out)
@@ -311,5 +323,3 @@ if __name__ == "__main__":
     fig2()
     fig3()
     summary_csv()
-
-

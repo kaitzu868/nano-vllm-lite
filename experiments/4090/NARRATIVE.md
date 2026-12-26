@@ -238,4 +238,4 @@ for block_idx in range(max_num_blocks):                 # 按页表逐块
 | 缓存需求（最坏） | 112 KiB/token，池 20.0 GiB ≈ 187k token，需求约 1.5 倍 |
 | int8 容量 | 732 → 1383 blocks（1.89×） |
 | int8 过载场景 | 挤占 101 → 0，吞吐 +20.3%，有效吞吐 +22.6% |
-| int8 非过载场景 | 吞吐 −28.3%（decode 单步慢约 1.5×，未做 nsys 拆分） |
+| int8 非过载场景 | 吞吐 −28.2%（decode 单步慢约 1.5×，未做 nsys 拆分） |

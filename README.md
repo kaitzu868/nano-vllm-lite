@@ -2,25 +2,92 @@
   <img src="docs/assets/logo.svg" width="180" alt="nano-vllm-lite">
 </p>
 
-<h1 align="center">nano-vllm-lite</h1>
+# nano-vllm-lite · Qwen3 单卡推理优化
 
-<p align="center">
-  <b>轻量级 LLM 推理引擎：约 3900 行实现核心优化栈，每项优化附实测数据与正确性测试</b>
-</p>
+[English](README.en.md) · [4090 实验报告](experiments/4090/README.md) · [原始数据](experiments/4090/data/raw/) · [引擎文档](docs/README.md)
 
-<p align="center">
-  <a href="README.en.md">English</a> · <a href="docs/README.md">技术文档</a> · <a href="#性能指标">性能指标</a>
-</p>
+在 **RTX 4090 24 GB** 上运行 **Qwen3-0.6B**，256 个请求同时到达，首 token 延迟的 P99 为什么会超过 20 秒？把 KV Cache 压到 INT8，吞吐为什么有时上升、有时下降？
 
-## 项目简介
+这个分支基于 [pzsacc/nano-vllm-lite](https://github.com/pzsacc/nano-vllm-lite)，新增了可配置的全局 Prefill 预算、抢占与有效吞吐统计、Triton INT8 KV 内核和客户端延迟校准实验。**首 token 排队时间长，先看每步能处理多少输入。生成过程中反复抢占，再看 KV 池够不够用。**
 
-基于 [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm) 重写的轻量级 LLM 推理引擎，约 3900 行 Python / CUDA / Triton，覆盖 PagedAttention、Prefix Caching、Chunked Prefill、FP8 KV Cache、CUDA Graph、张量并行、自研 CUDA Kernel 与异步流式引擎。
+## RTX 4090 实验结果
 
-与同类学习项目的差异：每项优化均附**实机测量数据**（RTX 5090 / 4080 Super）、**完整的根因分析**与**正确性测试**，所有结论可在本地复现。
+| 实验与负载 | 对照组 → 实验组 | 观察结果 | 数据来源 |
+|---|---|---|---|
+| 每步 Prefill 预算，256 请求 × 512 输出 | 1,024 → 4,096 token | 首 token 延迟（TTFT）P99 从 20.81 s 降至 **2.48 s**，降低 **88.1%** | 单次扫描 [1024](experiments/4090/data/raw/budget_1024.json) / [4096](experiments/4090/data/raw/budget_4096.json) |
+| 同负载重复测试 | 1,024 → 4,096 token | 达到延迟目标的吞吐从 1,297 增至 **2,401 tok/s**，两组仍有抢占 | [E2 两轮中位数](experiments/4090/data/summary.csv) |
+| KV 过载，256 请求 × 512 输出 | BF16 → INT8 | 抢占中位数 **99 → 0**，输出吞吐 5,003 → **6,020 tok/s**（+20.3%） | [E3 两轮中位数](experiments/4090/data/summary.csv) |
+| KV 够用，256 请求 × 128 输出 | BF16 → INT8 | 两组都没有抢占，输出吞吐 7,926 → **5,687 tok/s**（−28.2%） | [E3 两轮中位数](experiments/4090/data/summary.csv) |
 
-API 兼容 vLLM 风格：`LLM(model).generate(prompts, SamplingParams(...))`
+以上为仓库归档的引擎内压测。有效吞吐只计入 TTFT ≤ 1 s 且请求平均步耗时 ≤ 50 ms 的请求。预算实验采用混合调度，KV 实验采用传统调度，**两项收益不能相乘**。完整条件见[实验方法](experiments/4090/README.md)。
 
-## 性能指标
+### 首 token 延迟为何下降
+
+[调度器](nano_vllm/engine/scheduler.py)先安排正在生成的请求，再让等待队列共享本步 Prefill 预算。原先所有请求合计只能处理 1,024 个输入 token。调到 4,096 后，长输出重复实验中，包含 Prefill 的步数从 203、200 降到 54、52。继续增至 8,192 时，单次扫描的 TTFT P99 回升到 2.51 s。
+
+![四档 Prefill 预算与传统调度的首 token 延迟、吞吐、步耗时和抢占次数](experiments/4090/figs/fig1_budget_sweep.png)
+
+### INT8 什么时候值得用
+
+[INT8 内核](nano_vllm/layers/int8_kv.py)为每个 token 的每个 KV 头分别保存缩放因子，解码时在注意力内核中反量化。两组配置下，KV 池从 732 块扩至 1,383 块（**1.89×**）。长输出时消除了抢占，但 TTFT P99 仍从 2.44 s 升至 2.78 s。若首要目标是响应速度，还要单独核对延迟。
+
+![BF16 和 INT8 的容量、输出吞吐、请求平均步耗时及抢占对照](experiments/4090/figs/fig2_int8_kv.png)
+
+### 客户端看到的延迟
+
+[模拟服务](experiments/4090/code/client/mock_server.py)按 5 ms 间隔发出 token，客户端测得间隔中位数 5.12 ms，P99 达到 6.10 ms。这个偏差属于流式传输和计时链路。上表直接驱动引擎，独立于客户端测量。[查看校准图](experiments/4090/figs/fig3_p99_calibration.png)
+
+## 推理路径
+
+```mermaid
+flowchart LR
+    A["离线请求 / SSE"] --> B["调度器"]
+    B --> C["分块预填充或逐步解码"]
+    C --> D["Qwen3 前向与采样"]
+    D --> E["返回输出"]
+    D -->|继续生成| B
+    B <-->|分配与回收| F["KV 块管理"]
+    F -->|页表| C
+```
+
+| 想看什么 | 代码入口 |
+|---|---|
+| 请求如何进入引擎、流式输出和取消 | [LLMEngine](nano_vllm/engine/llm_engine.py) · [AsyncLLMEngine](nano_vllm/engine/async_llm_engine.py) |
+| 谁先运行，KV 不足时谁被抢占 | [Scheduler](nano_vllm/engine/scheduler.py) · [BlockManager](nano_vllm/engine/block_manager.py) |
+| KV 显存如何分配，注意力如何读取 INT8 | [ModelRunner](nano_vllm/engine/model_runner.py) · [Attention](nano_vllm/layers/attention.py) · [Triton 内核](nano_vllm/layers/int8_kv.py) |
+| 指标如何计算，哪些请求达到延迟目标 | [服务压测](benchmarks/level1_service.py) · [实验设计](experiments/4090/DESIGN.md) |
+
+## 快速开始
+
+在有 NVIDIA GPU、CUDA Toolkit 和兼容 PyTorch 的 Linux 环境中运行。示例显式关闭 FP8 KV，避开本次 4090 实验所用 Triton 版本的 FP8 转换限制。
+
+```bash
+python -m pip install -e ".[gpu]"
+```
+
+```python
+from nano_vllm import LLM, SamplingParams
+
+llm = LLM(model="/path/to/Qwen3-0.6B", enable_fp8_kvcache=False)
+out = llm.generate(["介绍一下 CUDA Graph"], SamplingParams(temperature=0.6, max_tokens=128))
+print(out[0]["text"])
+```
+
+流式服务见 [SSE 示例](examples/streaming_server.py)，需额外安装 `.[server]`。该示例沿用默认 FP8 KV 设置，复用上述 4090 环境时请在 `AsyncLLMEngine` 构造处同样传入 `enable_fp8_kvcache=False`。
+
+```bash
+python -m pip install -e ".[server]"
+python examples/streaming_server.py --model /path/to/Qwen3-0.6B --host 127.0.0.1 --port 8000
+curl http://localhost:8000/v1/completions -H "Content-Type: application/json" \
+    -d '{"prompt": "Hello", "max_tokens": 64, "stream": true}'
+```
+
+## 上游引擎文档
+
+以下各章保留上游 RTX 5090 和 4080 Super 的测量记录。硬件和负载不同，不能与本页的 4090 数据直接比较。
+
+<details>
+<summary>展开上游 5090 和 4080 Super 的指标</summary>
 
 | 优化项 | 指标 | 数值 | 明细 |
 |---|---|---|---|
@@ -31,65 +98,7 @@ API 兼容 vLLM 风格：`LLM(model).generate(prompts, SamplingParams(...))`
 | Fused Add+RMSNorm | 算子带宽 | **3-4×** vs eager | [docs/05](docs/05-cuda-kernels.md) |
 | 整机吞吐 | 256 并发输出吞吐（4080S） | **2626 tok/s** | [docs/07](docs/07-benchmarks-5090.md) |
 
-测试环境：RTX 5090 32GB（torch 2.13+cu130）/ RTX 4080 Super 32GB，Qwen3-0.6B（BF16）。
-复现命令见 [docs/07](docs/07-benchmarks-5090.md)。
-
-## RTX 4090 实验（本 fork 新增）
-
-针对 Qwen3-0.6B / RTX 4090 24GB 的单卡短上下文场景，重建服务级压测链路后做了三项改动，完整实验包在 [`experiments/4090/`](experiments/4090/README.md)：
-
-| 改动 | 结果 | 说明 |
-|---|---|---|
-| Chunked Prefill 预算解耦 | 256 并发长输出 TTFT P99 20.8 s → **2.48 s**；混合负载吞吐 **+9.7%** | 每步 prefill 预算写死为 `chunk_size`，改为全局 token 预算并扫描出 4096 拐点 |
-| INT8 KV Cache + Triton 反量化 kernel | 容量 **1.89×**；256×512 过载下抢占 101 → **0**、吞吐 **+20.3%** | 4090 硬件支持 FP8，但上游 FP8 KV 的 Triton 转换路径要求 SM90；改为通用 per-token 对称 INT8 |
-| 客户端 P99 校准 | 三层 ITL 失真，注入真值 P50 偏差 2.3% | 5 ms 假引擎逐 token 校准 |
-
-报告见 [README](experiments/4090/README.md) · [DESIGN](experiments/4090/DESIGN.md) · [NARRATIVE](experiments/4090/NARRATIVE.md) · [OUTLINE](experiments/4090/OUTLINE.md)；原始数据在 `experiments/4090/data/`，复现脚本在 `experiments/4090/code/scripts/`。
-
-## 快速开始
-
-```bash
-pip install -e .
-# 无 CUDA toolkit 时自动跳过 kernel 编译，运行时降级为 torch.compile 实现
-```
-
-```python
-from nano_vllm import LLM, SamplingParams
-
-llm = LLM(model="/path/to/Qwen3-0.6B")
-out = llm.generate(["介绍一下 CUDA Graph"], SamplingParams(temperature=0.6, max_tokens=128))
-print(out[0]["text"])
-```
-
-流式 API Server（OpenAI 兼容 SSE）：
-
-```bash
-python examples/streaming_server.py --model /path/to/Qwen3-0.6B --port 8000
-curl http://localhost:8000/v1/completions -H "Content-Type: application/json" \
-    -d '{"prompt": "Hello", "max_tokens": 64, "stream": true}'
-```
-
-## 架构与读码路径
-
-```
-入口    engine/llm_engine.py ──────────────────────── ~160 行
-          │
-调度 ★  engine/scheduler.py ──────────────────────── 260 行   decode 优先 + chunked 预算
-          │
-执行 ★  engine/model_runner.py ───────────────────── 450 行   CUDA Graph / 输入准备 / 采样
-          │
-算子 ★  layers/attention.py ──────────────────────── 310 行   PagedAttention / FP8 / Triton
-          │        layers/linear.py · layernorm.py · rotary_embedding.py · sampler.py
-          │
-内核    nano_vllm/kernels/*.cu ───────────────────── ~200 行   fused rmsnorm / inplace rope
-          │
-基础    engine/block_manager.py ──────────────────── 270 行 ★ prefix caching
-        engine/sequence.py · utils/context.py · engine/async_llm_engine.py
-```
-
-3 天读码顺序与全局设计模式见 [docs/00-architecture.md](docs/00-architecture.md)。
-
-## 技术文档
+</details>
 
 | 章 | 文档 | 内容 |
 |---|------|------|
@@ -123,13 +132,14 @@ python -m benchmarks.bench 3 --tool bandwidth
 ## 测试
 
 ```bash
+python -m pip install -e ".[dev]"
 pytest tests/ -m "not gpu"   # CPU 可运行：调度 / 缓存 / 解码逻辑
 pytest tests/                # 全量：含 CUDA Graph parity / kernel parity
 ```
 
 每个测试文件头部说明其防护的回归点。
 
-## Roadmap
+## 上游路线图
 
 - FP8 decode 接入 FlashInfer（本地已验证 FP8 KV decode 可运行且快于 FP16）
 - ZMQ 进程化引擎（参照 vLLM V1 EngineCore 架构）
@@ -138,6 +148,7 @@ pytest tests/                # 全量：含 CUDA Graph parity / kernel parity
 
 ## 致谢
 
+- [pzsacc/nano-vllm-lite](https://github.com/pzsacc/nano-vllm-lite) — 本分支的直接上游
 - [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm) — 本项目的起点与 baseline
 - [vLLM](https://github.com/vllm-project/vllm) — 架构参照
 
