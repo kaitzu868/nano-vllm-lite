@@ -1,29 +1,37 @@
+# nano-vllm-lite · Single-GPU Inference for Qwen3
+
 <p align="center">
-  <img src="docs/assets/logo.svg" width="112" alt="nano-vllm-lite">
+  <a href="README.md">简体中文</a> | <b>English</b>
 </p>
 
-# nano-vllm-lite
+A lightweight **Qwen3** inference engine for batch generation and streaming. This fork adds a configurable [chunked prefill budget](nano_vllm/engine/scheduler.py) and [Triton INT8 KV caching](nano_vllm/layers/int8_kv.py) with dequantization inside the paged attention kernel, tested on a **24 GB RTX 4090**.
 
-[简体中文](README.md) · [Documentation](docs/README.md) · [Benchmarks](experiments/4090/README.md)
+![The CPU schedules requests and manages KV blocks. The GPU runs Qwen3 and returns sampled tokens.](docs/charts/fig1_system_architecture_en.png)
 
-A lightweight Qwen3 inference engine for batch generation and streaming. This fork optimizes request scheduling and KV cache management on a single RTX 4090.
+## Benchmark highlights
 
-## Features
+Qwen3-0.6B on one RTX 4090 with 256 requests submitted simultaneously.
 
-- [Chunked prefill](nano_vllm/engine/scheduler.py) prioritizes decode and lets you tune the global prefill budget per step.
-- [INT8 KV caching](nano_vllm/layers/int8_kv.py) uses per-token, per-head scales and dequantizes inside a Triton paged attention kernel.
-- [Service benchmarks](benchmarks/level1_service.py) track time to first token, preemptions and throughput within latency targets.
+| Experiment | Output per request | Result |
+|---|---:|---|
+| Prefill budget from 1,024 to 4,096 tokens per step | 512 tokens | P99 time to first token fell from 20.81 to **2.48 s** (−88.1%) |
+| BF16 to INT8 KV, preemptions fell from 99 to 0 | 512 tokens | Throughput rose from 5,003 to **6,020 tok/s** (+20.3%) |
+| BF16 to INT8 KV, no preemptions in either configuration | 128 tokens | Throughput fell from 7,926 to **5,687 tok/s** (−28.2%) |
 
-```mermaid
-flowchart LR
-    A["Batch / streaming"] --> B["Scheduler"]
-    B --> C["Prefill / decode"]
-    C --> D["Qwen3 + sampling"]
-    D -->|Next token| B
-    D --> E["Output"]
-    B --> F["KV block manager"]
-    F -->|Block tables| C
-```
+![P99 latency across four prefill budgets and throughput by KV precision and output length](docs/charts/fig2_benchmarks_en.png)
+
+The prefill sweep used one run per setting. The separate KV comparison used two-run medians with chunked prefill disabled. [Methodology and reproduction steps](experiments/4090/README.md)
+
+## Repository layout
+
+| Directory | Contents |
+|---|---|
+| [nano_vllm](nano_vllm/) | Scheduler, KV block manager, Qwen3 model and CUDA kernels |
+| [benchmarks](benchmarks/) | [Service benchmarks](benchmarks/level1_service.py) for preemptions and goodput, memory analysis and kernel profiling |
+| [experiments](experiments/4090/) | RTX 4090 reports, raw measurements and reproduction scripts |
+| [docs](docs/README.md) | Engine architecture and implementation notes |
+| [scripts](scripts/) | [README chart generator](scripts/build_readme_charts.py) |
+| [tests](tests/) | Scheduling, caching, CUDA Graph and kernel correctness tests |
 
 ## Quick start
 
@@ -42,17 +50,5 @@ print(outputs[0]["text"])
 ```
 
 The [streaming example](examples/streaming_server.py) also requires `.[server]`. On the tested RTX 4090 setup, pass `enable_fp8_kvcache=False` to `AsyncLLMEngine` as well.
-
-## Benchmarks
-
-Qwen3-0.6B · RTX 4090 24 GB · 256 concurrent requests
-
-| Comparison | Output per request | Metric | Change |
-|---|---:|---|---:|
-| Prefill budget 1,024 → 4,096 | 512 tokens | P99 time to first token, 20.81 → 2.48 s | **−88.1%** |
-| BF16 → INT8 KV (99 → 0 preemptions) | 512 tokens | Throughput, 5,003 → 6,020 tok/s | **+20.3%** |
-| BF16 → INT8 KV without preemption | 128 tokens | Throughput, 7,926 → 5,687 tok/s | −28.2% |
-
-The budget sweep used one run per setting. The separate KV comparison used two-run medians with chunked prefill disabled. [Methodology, plots and reproduction steps](experiments/4090/README.md)
 
 Based on [pzsacc/nano-vllm-lite](https://github.com/pzsacc/nano-vllm-lite) and [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm), with architecture inspired by [vLLM](https://github.com/vllm-project/vllm). [MIT license](LICENSE)
