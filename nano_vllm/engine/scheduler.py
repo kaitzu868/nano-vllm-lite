@@ -3,7 +3,7 @@ engine/scheduler.py - 混合调度器（Chunked Prefill + Continuous Batching）
 
 实现 Sarathi 风格的混合调度策略：
 1. 优先调度 Decode 序列（保证低延迟）
-2. 用剩余预算执行 Chunked Prefill（避免长 prompt 阻塞 decode）
+2. 用共享预算执行 Chunked Prefill（避免长 prompt 阻塞 decode）
 3. 支持降级为传统 Prefill-first 调度（关闭 chunked_prefill 时）
 
 调度器维护两个队列：
@@ -37,16 +37,16 @@ class Scheduler:
         self.block_size = config.kvcache_block_size
         self.chunk_size = config.chunk_size
         self.enable_chunked_prefill = config.enable_chunked_prefill
-        # 实验开关：每步全局 prefill token 预算（与单请求 chunk_size 解耦）
-        self.prefill_budget_global = int(
-            os.environ.get("NANOVLLM_PREFILL_BUDGET", str(self.chunk_size))
-        )
+        # 实验开关：所有等待请求共享每步预算，默认取 chunk_size
+        self.prefill_budget_global = int(os.environ.get("NANOVLLM_PREFILL_BUDGET", str(self.chunk_size)))
+        if self.enable_chunked_prefill and self.prefill_budget_global <= 0:
+            raise ValueError("NANOVLLM_PREFILL_BUDGET must be positive")
         self.block_manager = BlockManager(
             config.num_kvcache_blocks,
             config.kvcache_block_size,
             enable_prefix_caching=config.enable_prefix_caching,
         )
-        # --- P0 instrumentation ---
+        # 调度与抢占计数
         self.step_count = 0
         self.prefill_steps = 0
         self.preempt_count = 0
@@ -108,7 +108,7 @@ class Scheduler:
         """Chunked Prefill 混合调度（Sarathi 风格）
 
         Phase 1: 优先调度所有可运行的 Decode 序列
-        Phase 2: 用固定 chunk_size 预算调度 Prefill 序列
+        Phase 2: 用全局预算调度 Prefill 序列
         """
         scheduled_seqs = []
         num_batched_tokens = 0
