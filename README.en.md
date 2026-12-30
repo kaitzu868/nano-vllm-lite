@@ -4,13 +4,13 @@
   <a href="README.md">简体中文</a> | <b>English</b>
 </p>
 
-A lightweight **Qwen3** inference engine for batch generation and streaming. This fork adds a configurable [chunked prefill budget](nano_vllm/engine/scheduler.py) and [Triton INT8 KV caching](nano_vllm/layers/int8_kv.py) with dequantization inside the paged attention kernel, tested on a **24 GB RTX 4090**.
+A lightweight Qwen3 engine for batch generation and streaming. [Upstream](https://github.com/pzsacc/nano-vllm-lite) provides chunked prefill, paged caching and CUDA Graphs. This fork adds a [tunable global prefill budget](nano_vllm/engine/scheduler.py), [Triton INT8 paged decoding](nano_vllm/layers/int8_kv.py) and [preemption and goodput metrics](benchmarks/level1_service.py).
 
 ![The CPU schedules requests and manages KV blocks. The GPU runs Qwen3 and returns sampled tokens.](docs/charts/fig1_system_architecture_en.png)
 
 ## Benchmark highlights
 
-Qwen3-0.6B on one RTX 4090 with 256 requests submitted simultaneously.
+Archived measurements on one **24 GB RTX 4090** with 256 concurrent synthetic requests to Qwen3-0.6B. [Implementation and validation scope](experiments/4090/OUTLINE.md)
 
 | Experiment | Output per request | Result |
 |---|---:|---|
@@ -20,7 +20,9 @@ Qwen3-0.6B on one RTX 4090 with 256 requests submitted simultaneously.
 
 ![P99 latency across four prefill budgets and throughput by KV precision and output length](docs/charts/fig2_benchmarks_en.png)
 
-The prefill sweep used one run per setting. The separate KV comparison used two-run medians with chunked prefill disabled. [Methodology and reproduction steps](experiments/4090/README.md)
+The sweep used one run per budget. In the repeat runs, median P99 fell from 20.20 to 2.46 s as the budget increased. The KV comparison used two-run medians with chunked prefill disabled. With 512 output tokens, INT8 improved throughput but raised P99 time to first token from 2.44 to 2.78 s.
+
+Memory settings and input lengths varied across KV configurations. The current benchmark fixes workload seeding and replay counting. New GPU results are pending. Run `python scripts/check_results.py` to verify the archived figures without a GPU. [Measurement changes](experiments/4090/code/DEFECTS.md) · [Experiment guide](experiments/4090/README.md)
 
 ## Repository layout
 

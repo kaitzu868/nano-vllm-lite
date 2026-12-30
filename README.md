@@ -4,13 +4,13 @@
   <b>简体中文</b> | <a href="README.en.md">English</a>
 </p>
 
-面向 **Qwen3** 的轻量级推理引擎，支持离线批量生成和流式服务。本分支针对 **RTX 4090 24 GB** 优化了[分块预填充调度](nano_vllm/engine/scheduler.py)，并用 [Triton 实现 INT8 KV Cache](nano_vllm/layers/int8_kv.py)，在分页注意力内核中完成反量化。
+基于 [nano-vllm-lite](https://github.com/pzsacc/nano-vllm-lite) 的 Qwen3 推理引擎，支持离线批量生成和流式服务。上游提供分块预填充、分页缓存和 CUDA Graph。本分支新增[可调的全局预填充预算](nano_vllm/engine/scheduler.py)、[Triton INT8 分页解码](nano_vllm/layers/int8_kv.py)和[抢占与有效吞吐统计](benchmarks/level1_service.py)。
 
 ![CPU 调度请求并管理 KV 块，GPU 执行 Qwen3 前向计算并返回采样结果](docs/charts/fig1_system_architecture.png)
 
 ## 核心实测摘要
 
-在单张 RTX 4090 上运行 Qwen3-0.6B，256 个请求同时提交。
+以下为 **RTX 4090 24 GB** 上的归档实测。Qwen3-0.6B 同时接收 256 个合成请求。[查看实现与验证范围](experiments/4090/OUTLINE.md)
 
 | 实验 | 每请求输出 | 结果 |
 |---|---:|---|
@@ -20,7 +20,9 @@
 
 ![四档预填充预算下的首 token 延迟，以及长短输出下的 BF16 与 INT8 吞吐](docs/charts/fig2_benchmarks.png)
 
-预算扫描每档运行一次。KV 对照实验关闭分块预填充，取两轮中位数。两组实验独立进行。[查看实验条件和复现步骤](experiments/4090/README.md)
+预算扫描每档测一次，独立重复实验的 P99 中位数从 20.20 s 降至 2.46 s。KV 实验关闭分块预填充，取两轮中位数。长输出下 INT8 吞吐提高，但首 token 延迟 P99 从 2.44 s 升至 2.78 s。
+
+两套 KV 配置的显存比例和输入长度有差异。当前版本已修正输入复现和重算计数，尚未在 4090 上重测。运行 `python scripts/check_results.py` 可从归档 JSON 复算上表，无需 GPU。[测量方法](experiments/4090/code/DEFECTS.md) · [实验与复现](experiments/4090/README.md)
 
 ## 项目结构
 

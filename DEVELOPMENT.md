@@ -356,4 +356,4 @@ launch overhead 占比从 70% 降到 ~30%，所以 CUDA Graph 的边际收益递
 | API | 基础 OpenAI 兼容 | 完整 OpenAI + gRPC |
 | 吞吐量 | ~95% vLLM (单卡) | 基线 |
 
-**设计哲学：** 用最少代码实现核心优化，每一行都可在面试中讲清原理。
+核心优化的设计依据和验证方法见[调度与缓存实验](experiments/4090/OUTLINE.md)。

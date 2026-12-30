@@ -42,27 +42,42 @@
 
 ![BF16 与 INT8 的容量、吞吐、步耗时与抢占次数](figs/fig2_int8_kv.png)
 
-## 如何读这些指标
+## 归档指标与当前版本
 
-- [服务压测器](../../benchmarks/level1_service.py)直接调用调度器和模型。TTFT 从提交计到首次产生输出。TPOT 取每个请求已有输出时参与的调度步耗时平均值，再跨请求取 P99。它不包含请求未被调度的等待时间。
+本页数字使用[历史压测器](code/engine/level1_service.py)。[当前压测器](../../benchmarks/level1_service.py)在输出 JSON 中标记 metrics_version 2，保存种子、到达率、预算、缓存格式、可用块数、显存比例和前缀缓存开关。新版本按实际输出计数，TPOT 包含等待与重算。显存分配也已计入 INT8 缩放因子和图回放的填充槽位。尚未在 RTX 4090 上重测。[方法变更](code/DEFECTS.md) · [实现细节](OUTLINE.md) · [优化取舍](NARRATIVE.md)
+
+### 如何读归档指标
+
+- [归档压测器](code/engine/level1_service.py)直接调用调度器和模型。TTFT 从提交计到首次产生输出。TPOT 取每个请求已有输出时参与的调度步耗时平均值，再跨请求取 P99。它不包含请求未被调度的等待时间。
 - 有效吞吐（Goodput）用满足 TTFT ≤ 1 s 且平均步耗时 ≤ 50 ms 的请求所计输出 token 数除以总时长。归档脚本在已有输出的请求重算时可能重复计步，例如 E1 的平均输出略超 512。表格沿用原始计数。
 - 输入长度在模块加载时随机生成，早于 `NANOVLLM_BENCH_SEED` 生效。各轮具体样本有差异。重复实验报告各轮 P99 的中位数，未合并请求样本。
 - [客户端校准图](figs/fig3_p99_calibration.png)测量 SSE 到达间隔。5 ms 固定步长下，客户端 P50 为 5.12 ms，P99 为 6.10 ms。该偏差不能直接从引擎内 TTFT 扣除。
 
 ## 从仓库根目录复现
 
+### 无 GPU 核验
+
+只需 Python 标准库即可核对首页数字。第一条命令核对数据，后两条命令需要安装测试依赖和引擎的基础依赖。
+
+```bash
+python scripts/check_results.py
+python -m pip install -e ".[dev]"
+python -m pytest tests/ -m "not gpu"
+```
+
 ### 无 GPU 时重建图表
 
 ```bash
 python -m pip install matplotlib
 python experiments/4090/build_figs.py
+python scripts/build_readme_charts.py
 ```
 
 [绘图脚本](build_figs.py)从归档 JSON 重建图 1、图 2 和 67 行 CSV，容量块数取自实验设计。中文图表需要微软雅黑或黑体。图 3 来自独立客户端实验，缺少外部校准图时保留仓库中的版本。
 
 ### 在 GPU 上重新测量
 
-先按[首页](../../README.md)安装 GPU 依赖。以下 Bash 命令将新数据写到独立目录。当前分支已包含实验改动，无需运行历史补丁脚本。
+先按[首页](../../README.md)安装 GPU 依赖。下面的命令使用当前版本，固定合成输入和到达计划。历史数据未保留逐请求输入，无法逐条恢复。以下 Bash 命令将新数据写到独立目录。当前分支已包含实验改动，无需运行历史补丁脚本。
 
 ```bash
 MODEL=/path/to/Qwen3-0.6B
@@ -92,4 +107,4 @@ done
 
 压测 CLI 默认关闭 FP8。直接调用 `LLM` 时，INT8 实验需设置 `enable_int8_kvcache=True`、`enable_fp8_kvcache=False` 和 `enable_chunked_prefill=False`。[配置](../../nano_vllm/config.py)会自动关闭前缀复用。当前 [Attention](../../nano_vllm/layers/attention.py) 不支持在 Prefill 中回读 INT8 分页缓存。
 
-[原始脚本](code/scripts/)和[源码快照](code/engine/)保留了历史环境与路径。另有[实验记录](NARRATIVE.md)和[研究提纲](OUTLINE.md)供追溯。
+[原始脚本](code/scripts/)和[源码快照](code/engine/)保留了历史环境与路径。另有[实验记录](NARRATIVE.md)和[实现与验证](OUTLINE.md)供追溯。
