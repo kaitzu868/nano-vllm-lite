@@ -1,9 +1,7 @@
 """INT8 KV Cache：写入量化 + 融合反量化的 paged decode attention。
 
-为什么是 int8 而不是 fp8：
-  仓库自带的 FP8 KV 路径在 sm89 上直接崩（Triton 的 fp8 类型转换要求 sm90），
-  而 int8 的转换在任何架构上都有原生指令。容量账完全一样：112 KiB/token → 56 KiB/token，
-  2048 上下文的最大并发从 91 涨到 ~182。
+归档实验使用的 Triton 版本限制了 SM89 上的 FP8 转换路径。
+Qwen3-0.6B 的 INT8 KV 每 token 占 56 KiB，另需 896 字节 FP16 缩放因子。
 
 设计（与 KIVI / KVQuant 的取舍一致）：
   - 对称量化，零点固定为 0：`q = round(x / s)`，`s = max|x| / 127`；
@@ -15,6 +13,7 @@
   - 不支持 prefix cache 回放（那条路径要先把整块 KV 反量化回 bf16，
     20 GiB 池子会直接涨到 40 GiB 而 OOM）。用 int8 时必须关掉 prefix caching。
 """
+
 from __future__ import annotations
 
 import torch
@@ -78,9 +77,7 @@ def int8_paged_attention_decode_kernel(
 
             k_ptrs = k_cache_ptr + slot[:, None] * D + kv_head_idx * head_dim + dim_offsets[None, :]
             k = tl.load(k_ptrs, mask=valid[:, None], other=0).to(tl.float32)
-            k_scale = tl.load(
-                k_scale_ptr + slot * num_kv_heads + kv_head_idx, mask=valid, other=0.0
-            ).to(tl.float32)
+            k_scale = tl.load(k_scale_ptr + slot * num_kv_heads + kv_head_idx, mask=valid, other=0.0).to(tl.float32)
             k = k * k_scale[:, None]
 
             qk = tl.sum(q[None, :] * k, axis=1) * scale
@@ -93,9 +90,7 @@ def int8_paged_attention_decode_kernel(
 
             v_ptrs = v_cache_ptr + slot[:, None] * D + kv_head_idx * head_dim + dim_offsets[None, :]
             v = tl.load(v_ptrs, mask=valid[:, None], other=0).to(tl.float32)
-            v_scale = tl.load(
-                v_scale_ptr + slot * num_kv_heads + kv_head_idx, mask=valid, other=0.0
-            ).to(tl.float32)
+            v_scale = tl.load(v_scale_ptr + slot * num_kv_heads + kv_head_idx, mask=valid, other=0.0).to(tl.float32)
             v = v * v_scale[:, None]
 
             acc = acc * alpha + tl.sum(p[:, None] * v, axis=0)

@@ -312,8 +312,13 @@ class Attention(nn.Module):
                 from nano_vllm.layers.int8_kv import store_kvcache_int8
 
                 store_kvcache_int8(
-                    k, v, self.k_cache, self.v_cache,
-                    self.k_scale, self.v_scale, ctx.slot_mapping,
+                    k,
+                    v,
+                    self.k_cache,
+                    self.v_cache,
+                    self.k_scale,
+                    self.v_scale,
+                    ctx.slot_mapping,
                 )
             else:
                 store_kvcache(k, v, self.k_cache, self.v_cache, ctx.slot_mapping, fp8_enabled=self.fp8_enabled)

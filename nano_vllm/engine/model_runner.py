@@ -2,7 +2,7 @@
 engine/model_runner.py - GPU 模型执行器
 
 负责模型的 GPU 端执行，包括：
-- KV Cache 显存分配（支持 FP16/FP8 两种精度）
+- KV Cache 显存分配（含 FP8 和 INT8 量化）
 - Prefill/Decode 输入准备（构造 attention mask、position、slot mapping）
 - CUDA Graph 捕获与回放（加速 decode 阶段）
 - Tensor Parallel 多进程协调（SharedMemory + NCCL）
@@ -24,6 +24,27 @@ from nano_vllm.layers.sampler import Sampler
 from nano_vllm.models import get_model_class
 from nano_vllm.utils.context import reset_context, set_context
 from nano_vllm.utils.loader import load_model
+
+
+def kv_cache_layout(config, available_bytes, tp_size):
+    """Return physical and schedulable page counts for this rank."""
+    hf = config.hf_config
+    head_dim = getattr(hf, "head_dim", hf.hidden_size // hf.num_attention_heads)
+    local_heads = hf.num_key_value_heads // tp_size
+    block_size = config.kvcache_block_size
+    quantized = config.enable_int8_kvcache or config.enable_fp8_kvcache
+    head_bytes = head_dim * (1 if quantized else hf.torch_dtype.itemsize)
+    if config.enable_int8_kvcache:
+        head_bytes += torch.float16.itemsize  # One scale per token, KV head and K or V vector.
+    block_bytes = 2 * hf.num_hidden_layers * block_size * local_heads * head_bytes
+    total = int(available_bytes) // block_bytes
+    reserved = 0
+    if config.enable_int8_kvcache and not config.enforce_eager:
+        # INT8 uses index_copy_, which needs a valid, distinct slot for every padded row.
+        reserved = (min(config.max_num_seqs, 512) + block_size - 1) // block_size
+    if total <= reserved:
+        raise ValueError("Insufficient KV cache memory for one usable block")
+    return total, total - reserved
 
 
 class ModelRunner:
@@ -158,7 +179,7 @@ class ModelRunner:
         """根据剩余显存分配 KV Cache 物理块
 
         计算逻辑：
-        1. 确定单个 block 的字节数（考虑 FP8 vs FP16）
+        1. 确定单个 block 的字节数（包含 INT8 缩放因子）
         2. 用 (总显存 × 利用率 - 已用显存) / block字节数 得到可分配块数
         3. 创建全局 KV cache tensor 并分配给每个 Attention 层
         """
@@ -169,16 +190,11 @@ class ModelRunner:
         num_layers = hf_config.num_hidden_layers
         block_size = self.config.kvcache_block_size
 
-        # FP8 / INT8: 1 byte/element; BF16: 2 bytes/element
-        quantized = self.config.enable_fp8_kvcache or self.config.enable_int8_kvcache
-        bytes_per_element = 1 if quantized else 2
-        block_bytes = 2 * num_layers * block_size * num_kv_heads * head_dim * bytes_per_element
-
         # 计算可分配的 block 数量
         total_mem = torch.cuda.get_device_properties(0).total_memory
         peak_mem = torch.cuda.max_memory_allocated()
         available = total_mem * self.config.gpu_memory_utilization - peak_mem
-        self.config.num_kvcache_blocks = int(available) // block_bytes
+        physical_blocks, self.config.num_kvcache_blocks = kv_cache_layout(self.config, available, tp_size)
 
         # 选择 KV cache 数据类型
         if self.config.enable_int8_kvcache:
@@ -192,7 +208,7 @@ class ModelRunner:
         kv_cache = torch.zeros(
             2,
             num_layers,
-            self.config.num_kvcache_blocks,
+            physical_blocks,
             block_size,
             num_kv_heads,
             head_dim,
@@ -205,11 +221,11 @@ class ModelRunner:
             kv_scale = torch.ones(
                 2,
                 num_layers,
-                self.config.num_kvcache_blocks,
+                physical_blocks,
                 block_size,
                 num_kv_heads,
                 dtype=torch.float16,
-                device='cuda',
+                device="cuda",
             )
         else:
             kv_scale = None
@@ -374,6 +390,11 @@ class ModelRunner:
         gv["positions"][:batch_size].copy_(self.positions)
         gv["slot_mapping"][:batch_size].copy_(self.decode_slot_mapping)
         gv["context_lens"][:batch_size].copy_(self.decode_context_lens)
+        if batch_size < graph_bs:
+            # A smaller replay must never reuse a previous request's write slots.
+            gv["slot_mapping"][batch_size:].copy_(self.graph_padding_slots[batch_size:graph_bs])
+            gv["context_lens"][batch_size:].fill_(1)
+            gv["block_tables"][batch_size:, 0].zero_()
         bt = self.decode_block_tables
         gv["block_tables"][:batch_size, : bt.shape[1]].copy_(bt)
 
@@ -444,12 +465,19 @@ class ModelRunner:
             self.config.max_model_len + self.config.kvcache_block_size - 1
         ) // self.config.kvcache_block_size
 
+        if self.config.enable_int8_kvcache:
+            start = self.config.num_kvcache_blocks * self.config.kvcache_block_size
+            self.graph_padding_slots = torch.arange(start, start + max_bs, dtype=torch.int32, device="cuda")
+        else:
+            # The regular KV store kernel skips slot -1.
+            self.graph_padding_slots = torch.full((max_bs,), -1, dtype=torch.int32, device="cuda")
+
         # 为每个 batch_size 预分配 static context tensor
         for graph_bs in batch_sizes:
             self.graph_vars[graph_bs] = {
                 "input_ids": torch.zeros(graph_bs, dtype=torch.long, device="cuda"),
                 "positions": torch.zeros(graph_bs, dtype=torch.long, device="cuda"),
-                "slot_mapping": torch.zeros(graph_bs, dtype=torch.int32, device="cuda"),
+                "slot_mapping": self.graph_padding_slots[:graph_bs].clone(),
                 "context_lens": torch.ones(graph_bs, dtype=torch.int32, device="cuda"),
                 "block_tables": torch.zeros(graph_bs, max_blocks_per_seq, dtype=torch.int32, device="cuda"),
             }
